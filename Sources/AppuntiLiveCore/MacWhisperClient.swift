@@ -3,6 +3,8 @@ import Foundation
 
 public actor MacWhisperClient: TranscriptionBackend {
     private let explicitPath: String?
+    private var preferredModelID: String?
+    private var cachedModels: [MacWhisperModelOption]?
     private var resolvedModel: String?
     private var lastTranscription: ContinuousClock.Instant?
     private var warmingUp = false
@@ -11,21 +13,75 @@ public actor MacWhisperClient: TranscriptionBackend {
         explicitPath = mwPath
     }
 
-    public func checkAvailability() async throws -> String {
-        if let resolvedModel { return resolvedModel }
+    public func configure(preferredModelID: String?) {
+        let trimmed = preferredModelID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let modelID = trimmed == "" ? nil : trimmed
+        guard modelID != self.preferredModelID else { return }
+        self.preferredModelID = modelID
+        resolvedModel = nil
+        lastTranscription = nil
+    }
+
+    public static func parseModelsList(_ listing: String) -> [MacWhisperModelOption] {
+        var seen = Set<String>()
+        return listing.split(whereSeparator: \.isNewline).compactMap { line in
+            let row = line.trimmingCharacters(in: .whitespaces)
+            let isDefault = row.hasPrefix("▸")
+            let contents = isDefault ? row.dropFirst().trimmingCharacters(in: .whitespaces) : row
+            let fields = contents.split(maxSplits: 1, whereSeparator: \.isWhitespace)
+            guard let id = fields.first.map(String.init),
+                  id.wholeMatch(of: /[\w.-]+:[\w.\/-]+/) != nil,
+                  seen.insert(id).inserted else { return nil }
+            let columns = fields.dropFirst().first?.split(separator: /[ ]{2,}|\t+/, maxSplits: 1) ?? []
+            return MacWhisperModelOption(
+                id: id,
+                name: columns.first?.trimmingCharacters(in: .whitespaces) ?? id,
+                size: columns.dropFirst().first?.trimmingCharacters(in: .whitespaces) ?? "",
+                isDefaultInMacWhisper: isDefault
+            )
+        }
+    }
+
+    public func listModels(forceRefresh: Bool = false) async throws -> [MacWhisperModelOption] {
+        if !forceRefresh, let cachedModels { return cachedModels }
         let executable = try executableURL()
         let stdout = try await Command(executable: executable, arguments: ["models", "list"]).run(timeout: 30)
-        let listing = String(decoding: stdout, as: UTF8.self)
-        let modelIDs = listing.matches(of: /parakeet[\w-]*:[\w.\/-]+/.ignoresCase()).map { String($0.output) }
-        guard let model = modelIDs.first(where: { $0.lowercased().hasPrefix("parakeet-pro:nvidia_parakeet-v3") })
-            ?? modelIDs.first(where: {
-                let id = $0.lowercased()
-                return id.contains("v3") || id.contains("multilingual")
-            }) else {
-            throw AppuntiError.parakeetModelNotFound
+        let models = Self.parseModelsList(String(decoding: stdout, as: UTF8.self))
+        cachedModels = models
+        resolvedModel = nil
+        return models
+    }
+
+    static func automaticModel(in models: [MacWhisperModelOption]) -> MacWhisperModelOption? {
+        models.first { $0.id.lowercased().hasPrefix("parakeet-pro:nvidia_parakeet-v3") }
+            ?? models.first {
+                let description = "\($0.id) \($0.name)".lowercased()
+                return $0.isParakeet && (description.contains("v3") || description.contains("multilingual"))
+            }
+            ?? models.first(where: \.isDefaultInMacWhisper)
+            ?? models.first
+    }
+
+    static func model(withID id: String, in models: [MacWhisperModelOption]) -> MacWhisperModelOption? {
+        models.first { $0.id == id } ?? models.first { $0.id.caseInsensitiveCompare(id) == .orderedSame }
+    }
+
+    public func checkAvailability() async throws -> String {
+        if let resolvedModel { return resolvedModel }
+        let models = try await listModels()
+        guard !models.isEmpty else { throw AppuntiError.parakeetModelNotFound }
+        let model: MacWhisperModelOption
+        if let preferredModelID {
+            guard let preferred = Self.model(withID: preferredModelID, in: models) else {
+                throw AppuntiError.modelNotInstalled(preferredModelID)
+            }
+            model = preferred
+        } else {
+            guard let automatic = Self.automaticModel(in: models) else { throw AppuntiError.parakeetModelNotFound }
+            model = automatic
         }
-        resolvedModel = model
-        return model
+        resolvedModel = model.id
+        return model.id
     }
 
     public func warmUp(language: String) async {
@@ -63,7 +119,7 @@ public actor MacWhisperClient: TranscriptionBackend {
         let files = FileManager.default
         guard fileURL.isFileURL, files.fileExists(atPath: fileURL.path, isDirectory: &isDirectory),
               !isDirectory.boolValue, files.isReadableFile(atPath: fileURL.path) else {
-            throw AppuntiError.audioImportFailed("Il file audio non esiste o non è leggibile.")
+            throw AppuntiError.audioImportFailed("Audio file does not exist or is not readable.")
         }
         let model = try await checkAvailability()
         return try await transcribe(at: fileURL, language: language, model: model, timeout: 600)
@@ -85,7 +141,7 @@ public actor MacWhisperClient: TranscriptionBackend {
                 return response.segments
             }
         }
-        throw AppuntiError.transcriptionFailed("Risposta JSON di MacWhisper non valida.")
+        throw AppuntiError.transcriptionFailed("Invalid JSON response from MacWhisper.")
     }
 
     public static func encodeWAV(pcm16Mono16k: Data, sampleRate: Int = 16_000) -> Data {
@@ -198,7 +254,7 @@ public actor MacWhisperClient: TranscriptionBackend {
             read(output.fileHandleForReading, isStandardOutput: true)
             read(errors.fileHandleForReading, isStandardOutput: false)
             let timeoutWork = DispatchWorkItem { [weak self] in
-                self?.interrupt(with: AppuntiError.transcriptionFailed("Tempo limite di MacWhisper superato."))
+                self?.interrupt(with: AppuntiError.transcriptionFailed("MacWhisper timed out."))
             }
             self.timeoutWork = timeoutWork
             queue.asyncAfter(deadline: .now() + .seconds(timeout), execute: timeoutWork)
@@ -217,7 +273,7 @@ public actor MacWhisperClient: TranscriptionBackend {
                     self.stderr.append(contentsOf: data)
                 }
                 if error != 0 {
-                    self.interrupt(with: AppuntiError.transcriptionFailed("Lettura di MacWhisper fallita (\(error))."))
+                    self.interrupt(with: AppuntiError.transcriptionFailed("Could not read MacWhisper output (\(error))."))
                 } else if done {
                     self.finishedStreams += 1
                     self.finishIfReady()
@@ -233,7 +289,7 @@ public actor MacWhisperClient: TranscriptionBackend {
                 let message = String(decoding: stderr.isEmpty ? stdout : stderr, as: UTF8.self)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 finish(.failure(AppuntiError.transcriptionFailed(
-                    message.isEmpty ? "MacWhisper è terminato con codice \(exitStatus)." : message
+                    message.isEmpty ? "MacWhisper exited with status \(exitStatus)." : message
                 )))
             }
         }

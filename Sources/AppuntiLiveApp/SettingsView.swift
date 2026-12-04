@@ -35,6 +35,7 @@ struct SettingsView: View {
             Form {
                 Section {
                     SpeechEnginePicker()
+                    MacWhisperModelPicker()
                     AudioLanguagePicker()
                 } footer: {
                     VStack(alignment: .leading, spacing: 6) {
@@ -47,9 +48,13 @@ struct SettingsView: View {
                     }
                 }
 
-                Section(l10n.setupAndModels) {
+                Section {
                     DependencyListSection(ids: [.parakeetV3, .speakerDiarizer, .whisperLargeV3Turbo, .codexCLI, .blackHole2ch])
-                    Button(l10n.recheckButton, action: controller.refreshDependencies)
+                    Button(l10n.recheckButton) { controller.refreshDependencies() }
+                } header: {
+                    Text(l10n.setupAndModels)
+                } footer: {
+                    Text(l10n.customFolderHint)
                 }
             }
             .formStyle(.grouped)
@@ -86,7 +91,7 @@ struct SettingsView: View {
                 .tabItem { Label(l10n.updatesTab, systemImage: "arrow.down.circle") }
         }
         .frame(width: 540, height: 470)
-        .onAppear(perform: controller.refreshDependencies)
+        .onAppear { controller.refreshDependencies() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             controller.refreshDependencies()
         }
@@ -101,13 +106,97 @@ struct SpeechEnginePicker: View {
         let l10n = controller.l10n
         Picker(l10n.transcriptionEngineLabel, selection: Binding(
             get: { controller.settings.speechEngine },
-            set: controller.selectSpeechEngine
+            set: { controller.selectSpeechEngine($0) }
         )) {
             ForEach(SpeechEngineKind.allCases) { engine in
                 Text(compact ? engine.shortName : l10n.engineName(engine)).tag(engine)
             }
         }
         .disabled(controller.isAudioSessionBusy)
+    }
+}
+
+struct MacWhisperModelPicker: View {
+    @Environment(LiveSessionController.self) private var controller
+    var compact = false
+
+    var body: some View {
+        if controller.settings.speechEngine == .macWhisperCLI {
+            let l10n = controller.l10n
+            let models = controller.macWhisperModels
+            let selectedID = resolvedSelectedID(in: models)
+
+            Group {
+                if models.isEmpty {
+                    let message = controller.isLoadingMacWhisperModels ? l10n.checkingStatus : l10n.noMacWhisperModels
+                    if compact {
+                        HStack(spacing: 6) {
+                            Text(message)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            refreshControl
+                        }
+                    } else {
+                        LabeledContent(l10n.macWhisperModelLabel) {
+                            HStack(spacing: 6) {
+                                Text(message)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                refreshControl
+                            }
+                        }
+                    }
+                } else {
+                    HStack(spacing: compact ? 4 : 6) {
+                        Picker(l10n.macWhisperModelLabel, selection: Binding(
+                            get: { selectedID ?? "" },
+                            set: { controller.selectMacWhisperModel($0) }
+                        )) {
+                            ForEach(models) { model in
+                                Text(model.displayLabel).tag(model.id)
+                            }
+                        }
+                        .disabled(controller.isAudioSessionBusy)
+                        refreshControl
+                    }
+                }
+            }
+            .onAppear {
+                if controller.macWhisperModels.isEmpty {
+                    controller.refreshMacWhisperModels(forceRefresh: false)
+                }
+            }
+        }
+    }
+
+    private func resolvedSelectedID(in models: [MacWhisperModelOption]) -> String? {
+        if let id = controller.settings.macWhisperModelID, models.contains(where: { $0.id == id }) {
+            return id
+        }
+        return models.first(where: \.isDefaultInMacWhisper)?.id ?? models.first?.id
+    }
+
+    @ViewBuilder
+    private var refreshControl: some View {
+        let l10n = controller.l10n
+        if controller.isLoadingMacWhisperModels {
+            ProgressView()
+                .controlSize(compact ? .mini : .small)
+                .frame(width: 18, height: 18)
+        } else {
+            Button {
+                controller.refreshMacWhisperModels(forceRefresh: true)
+            } label: {
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: compact ? 10.5 : 11.5))
+                    .frame(width: 18, height: 18)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .disabled(controller.isAudioSessionBusy)
+            .accessibilityLabel(l10n.refreshModelsTooltip)
+            .help(l10n.refreshModelsTooltip)
+        }
     }
 }
 
@@ -121,10 +210,10 @@ struct AudioLanguagePicker: View {
     var body: some View {
         let l10n = controller.l10n
         let locale = Locale(identifier: l10n.lang.rawValue)
-        let engine = controller.settings.speechEngine
-        let knownLanguages = TranscriptionLanguage.languages(for: engine)
+        let supportsAll = controller.activeAudioSupportsAllWhisperLanguages
+        let knownLanguages = supportsAll ? TranscriptionLanguage.all : TranscriptionLanguage.parakeetLanguages
         let knownCodes = knownLanguages.map(\.code)
-        let codes = engine.supportsAllWhisperLanguages
+        let codes = supportsAll
             ? Self.whisperCodes.union(knownCodes)
             : Set(knownCodes)
         let names = Dictionary(uniqueKeysWithValues: knownLanguages.map { ($0.code, $0.nativeName) })
@@ -172,11 +261,19 @@ extension LiveSessionController {
         guard settings.speechEngine != engine, !isAudioSessionBusy else { return }
         var updated = settings
         updated.speechEngine = engine
-        if !engine.supportsAllWhisperLanguages,
-           !TranscriptionLanguage.languages(for: engine).contains(where: { $0.code == updated.transcriptionLanguageCode }) {
+        if engine == .parakeetV3,
+           !TranscriptionLanguage.parakeetLanguages.contains(where: { $0.code == updated.transcriptionLanguageCode }) {
             updated.transcriptionLanguageCode = "auto"
         }
         settings = updated
+        if engine == .macWhisperCLI {
+            refreshMacWhisperModels(forceRefresh: false)
+            if !macWhisperModels.isEmpty,
+               !activeAudioSupportsAllWhisperLanguages,
+               !TranscriptionLanguage.parakeetLanguages.contains(where: { $0.code == settings.transcriptionLanguageCode }) {
+                settings.transcriptionLanguageCode = "auto"
+            }
+        }
         saveSettings()
     }
 }
@@ -195,11 +292,19 @@ private struct DependencyRow: View {
     @Environment(LiveSessionController.self) private var controller
     let id: DependencyID
 
+    private var supportsCustomFolder: Bool {
+        switch id {
+        case .parakeetV3, .speakerDiarizer, .whisperLargeV3Turbo: true
+        case .codexCLI, .blackHole2ch: false
+        }
+    }
+
     var body: some View {
         let l10n = controller.l10n
         let state = controller.dependencyStates[id] ?? .unknown
         let needsCodexLogin = id == .codexCLI && canRetry(state)
             && (try? CodexSummarizer().checkAvailability()) != nil
+        let customPath = supportsCustomFolder ? controller.customModelDirectory(for: id) : nil
 
         VStack(alignment: .leading, spacing: 7) {
             HStack(alignment: .center, spacing: 12) {
@@ -213,13 +318,51 @@ private struct DependencyRow: View {
                         }
                     }
                     .font(.caption)
+                    if let customPath, !customPath.isEmpty {
+                        HStack(spacing: 4) {
+                            Text((customPath as NSString).abbreviatingWithTildeInPath)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .help(customPath)
+                            Button {
+                                controller.setCustomModelDirectory(nil, for: id)
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(controller.isAudioSessionBusy || state.isInstalling)
+                            .accessibilityLabel(l10n.resetModelFolder)
+                            .help(l10n.resetModelFolder)
+                        }
+                        .font(.caption)
+                    }
                 }
                 Spacer(minLength: 0)
-                if id == .codexCLI && (state.isInstalled || needsCodexLogin) {
-                    Button(l10n.signInWithChatGPT, action: controller.launchCodexLogin)
-                } else if state == .notInstalled || canRetry(state) {
-                    Button(id == .codexCLI ? l10n.installCodex : l10n.installButton) {
-                        controller.installDependency(id)
+                HStack(spacing: 8) {
+                    if supportsCustomFolder {
+                        Button {
+                            chooseModelFolder()
+                        } label: {
+                            Image(systemName: "folder")
+                                .foregroundStyle(.secondary)
+                                .frame(width: 20, height: 20)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled(controller.isAudioSessionBusy || state.isInstalling)
+                        .accessibilityLabel(l10n.chooseModelFolder)
+                        .help(l10n.chooseModelFolder)
+                    }
+                    if id == .codexCLI && (state.isInstalled || needsCodexLogin) {
+                        Button(l10n.signInWithChatGPT) { controller.launchCodexLogin() }
+                    } else if state == .notInstalled || canRetry(state) {
+                        Button(id == .codexCLI ? l10n.installCodex : l10n.installButton) {
+                            controller.installDependency(id)
+                        }
                     }
                 }
             }
@@ -267,6 +410,19 @@ private struct DependencyRow: View {
         if case .failed = state { return true }
         return false
     }
+
+    private func chooseModelFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = true
+        if let existing = controller.customModelDirectory(for: id), !existing.isEmpty {
+            panel.directoryURL = URL(fileURLWithPath: existing, isDirectory: true)
+        }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        controller.setCustomModelDirectory(url, for: id)
+    }
 }
 
 struct SummaryProviderSetup: View {
@@ -299,7 +455,7 @@ struct SummaryProviderSetup: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
             DependencyListSection(ids: [.codexCLI])
-            Button(l10n.recheckButton, action: controller.refreshDependencies)
+            Button(l10n.recheckButton) { controller.refreshDependencies() }
         case .openAIAPI:
             if showsModel {
                 TextField(l10n.modelLabel, text: controller.setting(\.openAIModel))
@@ -326,8 +482,8 @@ private struct APIKeyEditor: View {
             HStack {
                 SecureField(l10n.apiKeyLabel, text: $key)
                     .textFieldStyle(.roundedBorder)
-                    .onSubmit(save)
-                Button(l10n.saveButton, action: save)
+                    .onSubmit { save() }
+                Button(l10n.saveButton) { save() }
                     .buttonStyle(.borderedProminent)
                     .disabled(trimmedKey.isEmpty)
                 Button(l10n.clearButton) {

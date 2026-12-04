@@ -154,7 +154,9 @@ final class AudioAndTranscriptionTests: XCTestCase {
         try """
         #!/bin/sh
         if [ "$1 $2" = "models list" ]; then
-            echo "parakeet:multilingual parakeet-pro:nvidia_parakeet-v3_test"
+            echo "▸ whisperkit:large-v3  Large v3  3 GB"
+            echo "  parakeet:multilingual  Parakeet multilingual"
+            echo "  parakeet-pro:nvidia_parakeet-v3_test  Parakeet v3  494 MB"
             exit 0
         fi
         [ "$#" = 9 ] && [ "$1 $2 $3 $4 $5 $6 $7 $8" = "transcribe --model parakeet-pro:nvidia_parakeet-v3_test --language it --speakers --format json" ] || exit 1
@@ -167,6 +169,10 @@ final class AudioAndTranscriptionTests: XCTestCase {
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
 
         let client = MacWhisperClient(mwPath: executable.path)
+        await client.configure(preferredModelID: " WHISPERKIT:LARGE-V3 ")
+        let selected = try await client.checkAvailability()
+        XCTAssertEqual(selected, "whisperkit:large-v3")
+        await client.configure(preferredModelID: "  ")
         let segments = try await client.transcribe(pcm16Mono16k: frame(0), language: "it")
         XCTAssertEqual(segments.map(\.text), ["Ciao"])
         let wavLocation = try String(contentsOf: directory.appendingPathComponent("mw.wav-location"), encoding: .utf8)
@@ -188,6 +194,33 @@ final class AudioAndTranscriptionTests: XCTestCase {
         } catch AppuntiError.audioImportFailed {
             // The import rejects the path before invoking the CLI.
         }
+    }
+
+    func testMacWhisperModelListParsesColumnsDefaultAndLanguageSupport() {
+        let models = MacWhisperClient.parseModelsList("""
+          ID                                                  NAME                    SIZE
+        ▸ whisperkit:openai_whisper-large-v3                  Large v3                3,1 GB
+          whisperkit:openai_whisper-large-v3-v20240930_626MB  Large v3 Turbo (626MB)   626 MB
+          parakeet-pro:nvidia_parakeet-v3_494MB               Parakeet v3 (494MB)      494 MB
+          openai:whisper-1                                    Whisper v1              -
+          openai:gpt-4o-transcribe                           GPT-4o Transcribe
+          openai:whisper-1                                    Duplicate               -
+        """)
+        XCTAssertEqual(models, [
+            MacWhisperModelOption(
+                id: "whisperkit:openai_whisper-large-v3", name: "Large v3", size: "3,1 GB", isDefaultInMacWhisper: true
+            ),
+            MacWhisperModelOption(
+                id: "whisperkit:openai_whisper-large-v3-v20240930_626MB", name: "Large v3 Turbo (626MB)", size: "626 MB"
+            ),
+            MacWhisperModelOption(
+                id: "parakeet-pro:nvidia_parakeet-v3_494MB", name: "Parakeet v3 (494MB)", size: "494 MB"
+            ),
+            MacWhisperModelOption(id: "openai:whisper-1", name: "Whisper v1", size: "-"),
+            MacWhisperModelOption(id: "openai:gpt-4o-transcribe", name: "GPT-4o Transcribe")
+        ])
+        XCTAssertEqual(models.map(\.isParakeet), [false, false, true, false, false])
+        XCTAssertEqual(models.map(\.supportsAllWhisperLanguages), [true, true, false, true, true])
     }
 
     private func frame(_ sample: Int16) -> Data {

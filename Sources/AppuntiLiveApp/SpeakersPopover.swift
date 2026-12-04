@@ -57,8 +57,10 @@ private struct SpeakersPopover: View {
 
             HStack(spacing: 8) {
                 TextField(controller.l10n.newSpeakerPlaceholder, text: $newName)
-                    .onSubmit(addSpeaker)
-                Button(action: addSpeaker) {
+                    .onSubmit { addSpeaker() }
+                Button {
+                    addSpeaker()
+                } label: {
                     Image(systemName: "plus")
                         .frame(width: 16)
                 }
@@ -107,12 +109,14 @@ private struct SpeakerNameRow: View {
                 set: { draft = $0 }
             ))
             .focused($isFocused)
-            .onSubmit(commit)
+            .onSubmit { commit() }
             .onChange(of: isFocused) { _, focused in
                 if !focused { commit() }
             }
 
-            Button(action: commit) {
+            Button {
+                commit()
+            } label: {
                 Image(systemName: "checkmark")
                     .frame(width: 16)
             }

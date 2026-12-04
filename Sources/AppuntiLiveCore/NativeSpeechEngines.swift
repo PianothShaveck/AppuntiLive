@@ -20,38 +20,70 @@ public actor VoiceprintDiarizer {
     private let diarizer = DiarizerManager(config: DiarizerConfig(
         clusteringThreshold: 0.7, minSpeechDuration: 0.8, minEmbeddingUpdateDuration: 1.5, minSilenceGap: 0.4
     ))
-    private let modelDirectory = DiarizerModels.defaultModelsDirectory()
+    private let defaultModelDirectory = DiarizerModels.defaultModelsDirectory()
+    private var customDirectory: URL?
     private var download: Task<Void, Error>?
 
     public init() {}
 
-    public func isModelInstalled() -> Bool {
-        DiarizerModels.requiredModelNames.allSatisfy {
-            modelBundleExists(modelDirectory.appendingPathComponent($0))
+    public func setCustomDirectory(_ url: URL?) {
+        let directory = url?.standardizedFileURL
+        guard directory != customDirectory else { return }
+        customDirectory = directory
+        download?.cancel()
+        download = nil
+        diarizer.cleanup()
+    }
+
+    private func resolvedModelDirectory() -> URL? {
+        let directory = customDirectory ?? defaultModelDirectory
+        func containsModels(_ folder: URL) -> Bool {
+            DiarizerModels.requiredModelNames.allSatisfy { modelBundleExists(folder.appendingPathComponent($0)) }
         }
+        if containsModels(directory) { return directory }
+        guard let customDirectory else { return nil }
+        return modelDirectories(at: customDirectory, depth: 3).dropFirst().first(where: containsModels)
+    }
+
+    public func isModelInstalled() -> Bool {
+        resolvedModelDirectory() != nil
     }
 
     public func downloadAndLoad(onProgress: @escaping @Sendable (Double, String) -> Void) async throws {
         if let download { return try await download.value }
+        if let folder = resolvedModelDirectory() {
+            try loadInstalled(from: folder)
+            onProgress(1, "Speaker diarization ready")
+            return
+        }
+        let destination = modelDownloadDirectory(defaultModelDirectory, under: customDirectory)
         let task = Task {
+            defer { if !Task.isCancelled { download = nil } }
+            try Task.checkCancellation()
             onProgress(0, "Downloading speaker diarization models")
-            let models = try await DiarizerModels.download { progress in
+            let models = try await DiarizerModels.download(to: destination) { progress in
+                guard !Task.isCancelled else { return }
                 onProgress(progress.fractionCompleted, "Preparing speaker diarization models")
             }
+            try Task.checkCancellation()
             diarizer.initialize(models: models)
             onProgress(1, "Speaker diarization ready")
         }
         download = task
-        defer { download = nil }
         try await task.value
     }
 
     func loadInstalled() throws {
         if diarizer.isAvailable { return }
-        guard isModelInstalled() else { throw AppuntiError.modelNotInstalled("Speaker diarization") }
+        guard let folder = resolvedModelDirectory() else { throw AppuntiError.modelNotInstalled("Speaker diarization") }
+        try loadInstalled(from: folder)
+    }
+
+    private func loadInstalled(from folder: URL) throws {
+        if diarizer.isAvailable { return }
         let models = try DiarizerModels.load(
-            localSegmentationModel: modelDirectory.appendingPathComponent(ModelNames.Diarizer.segmentationFile),
-            localEmbeddingModel: modelDirectory.appendingPathComponent(ModelNames.Diarizer.embeddingFile)
+            localSegmentationModel: folder.appendingPathComponent(ModelNames.Diarizer.segmentationFile),
+            localEmbeddingModel: folder.appendingPathComponent(ModelNames.Diarizer.embeddingFile)
         )
         diarizer.initialize(models: models)
     }
@@ -163,14 +195,39 @@ public actor VoiceprintDiarizer {
 }
 
 public actor FluidParakeetEngine {
-    private let modelDirectory = AsrModels.defaultCacheDirectory(for: .v3)
+    private let defaultModelDirectory = AsrModels.defaultCacheDirectory(for: .v3)
+    private var customDirectory: URL?
     private var manager: AsrManager?
     private var loading: Task<Void, Error>?
 
     public init() {}
 
+    public func setCustomDirectory(_ url: URL?) {
+        let directory = url?.standardizedFileURL
+        guard directory != customDirectory else { return }
+        customDirectory = directory
+        loading?.cancel()
+        loading = nil
+        manager = nil
+    }
+
+    private func resolvedModelDirectory() -> URL? {
+        let directory = customDirectory ?? defaultModelDirectory
+        func containsModels(_ folder: URL) -> Bool {
+            if folder.lastPathComponent == defaultModelDirectory.lastPathComponent {
+                return AsrModels.modelsExist(at: folder, version: .v3)
+            }
+            // FluidAudio's cache check resolves a fixed repository name. loadLocal accepts renamed folders.
+            return FileManager.default.isReadableFile(atPath: folder.appendingPathComponent(ModelNames.ASR.vocabularyFile).path)
+                && ModelNames.ASR.requiredModelsV3().allSatisfy { modelBundleExists(folder.appendingPathComponent($0)) }
+        }
+        if containsModels(directory) { return directory }
+        guard let customDirectory else { return nil }
+        return modelDirectories(at: customDirectory, depth: 3).dropFirst().first(where: containsModels)
+    }
+
     public func isModelInstalled() -> Bool {
-        AsrModels.modelsExist(at: modelDirectory, version: .v3)
+        resolvedModelDirectory() != nil
     }
 
     public func downloadAndLoad(onProgress: @escaping @Sendable (Double, String) -> Void) async throws {
@@ -184,24 +241,31 @@ public actor FluidParakeetEngine {
     private func load(onProgress: (@Sendable (Double, String) -> Void)?) async throws {
         if let loading { return try await loading.value }
         if manager != nil { return }
-        guard onProgress != nil || isModelInstalled() else { throw AppuntiError.modelNotInstalled("Parakeet v3") }
+        let installed = resolvedModelDirectory()
+        guard installed != nil || onProgress != nil else { throw AppuntiError.modelNotInstalled("Parakeet v3") }
+        let destination = modelDownloadDirectory(defaultModelDirectory, under: customDirectory)
         let task = Task {
+            defer { if !Task.isCancelled { loading = nil } }
+            try Task.checkCancellation()
             let models: AsrModels
-            if let onProgress {
+            if let installed {
+                models = try AsrModels.loadLocal(from: installed, version: .v3)
+            } else if let onProgress {
                 onProgress(0, "Downloading Parakeet v3")
-                models = try await AsrModels.downloadAndLoad(version: .v3) { progress in
+                models = try await AsrModels.downloadAndLoad(to: destination, version: .v3) { progress in
+                    guard !Task.isCancelled else { return }
                     onProgress(progress.fractionCompleted, "Preparing Parakeet v3")
                 }
             } else {
-                models = try AsrModels.loadLocal(from: modelDirectory, version: .v3)
+                throw AppuntiError.modelNotInstalled("Parakeet v3")
             }
             let manager = AsrManager()
             try await manager.loadModels(models)
+            try Task.checkCancellation()
             self.manager = manager
             onProgress?(1, "Parakeet v3 ready")
         }
         loading = task
-        defer { loading = nil }
         try await task.value
     }
 
@@ -227,7 +291,10 @@ public actor FluidParakeetEngine {
 
 public actor WhisperKitEngine {
     private static let variant = "large-v3-v20240930_626MB"
+    private static let modelRepositoryPath = "models/argmaxinc/whisperkit-coreml"
+    private static let tokenizerRepositoryPath = "models/openai/whisper-large-v3"
     private let downloadBase: URL
+    private var customDirectory: URL?
     private var kit: WhisperKit?
     private var loading: Task<Void, Error>?
     private var transcribing = false
@@ -237,27 +304,70 @@ public actor WhisperKitEngine {
             .appendingPathComponent("Library/Application Support/AppuntiLive/Models/WhisperKit", isDirectory: true)
     }
 
-    private var cachedModels: URL {
-        downloadBase.appendingPathComponent("models/argmaxinc/whisperkit-coreml/openai_whisper-\(Self.variant)")
+    public func setCustomDirectory(_ url: URL?) {
+        let directory = url?.standardizedFileURL
+        guard directory != customDirectory else { return }
+        customDirectory = directory
+        loading?.cancel()
+        loading = nil
+        kit = nil
     }
 
     private func tokenizerDirectory(in modelFolder: URL) -> URL? {
-        let candidates = [
-            downloadBase.appendingPathComponent("models/openai/whisper-large-v3"), downloadBase, modelFolder,
-            modelFolder.appendingPathComponent("models/openai/whisper-large-v3")
-        ]
-        // Match WhisperKit's search order so a partial tokenizer cannot shadow a valid one.
+        let base = customDirectory ?? downloadBase
+        let hubFolder = base.appendingPathComponent(Self.tokenizerRepositoryPath)
+        var candidates: [URL]
+        if let customDirectory {
+            candidates = [modelFolder, customDirectory, hubFolder]
+            var ancestor = modelFolder
+            while ancestor.path != customDirectory.path && ancestor.path != "/" {
+                ancestor.deleteLastPathComponent()
+                candidates.append(ancestor)
+            }
+        } else {
+            candidates = [hubFolder, base, modelFolder]
+        }
+        candidates.append(modelFolder.appendingPathComponent(Self.tokenizerRepositoryPath))
         let files = FileManager.default
-        guard let folder = candidates.first(where: { files.fileExists(atPath: $0.appendingPathComponent("tokenizer.json").path) }),
-              files.isReadableFile(atPath: folder.appendingPathComponent("tokenizer_config.json").path) else { return nil }
-        return folder
+        return candidates.first { folder in
+            ["tokenizer.json", "tokenizer_config.json"].allSatisfy {
+                files.isReadableFile(atPath: folder.appendingPathComponent($0).path)
+            }
+        }
+    }
+
+    private func resolvedModelFolder() -> (model: URL, tokenizer: URL)? {
+        func isTurbo(_ folder: URL) -> Bool {
+            let name = folder.lastPathComponent.lowercased()
+            return name.contains("626mb") || (name.contains("large-v3") && name.contains("turbo"))
+        }
+
+        func installedModel(at folder: URL) -> (model: URL, tokenizer: URL)? {
+            guard ["MelSpectrogram", "AudioEncoder", "TextDecoder"].allSatisfy({
+                modelBundleExists(ModelUtilities.detectModelURL(inFolder: folder, named: $0))
+            }), let tokenizer = tokenizerDirectory(in: folder) else { return nil }
+            return (folder, tokenizer)
+        }
+
+        guard let customDirectory else {
+            let folder = downloadBase.appendingPathComponent(Self.modelRepositoryPath)
+                .appendingPathComponent("openai_whisper-\(Self.variant)")
+            return installedModel(at: folder)
+        }
+        if let direct = installedModel(at: customDirectory) { return direct }
+        let repository = customDirectory.appendingPathComponent(Self.modelRepositoryPath)
+        let conventional = modelSubdirectories(of: repository).filter { $0.lastPathComponent.hasPrefix("openai_whisper-") }
+        if let turbo = conventional.lazy.filter(isTurbo).compactMap(installedModel(at:)).first { return turbo }
+        let conventionalPaths = Set(conventional.map(\.path))
+        let nested = modelDirectories(at: customDirectory, depth: 4).dropFirst().filter {
+            !conventionalPaths.contains($0.path)
+        }
+        let candidates = nested.filter(isTurbo) + conventional.filter { !isTurbo($0) } + nested.filter { !isTurbo($0) }
+        return candidates.lazy.compactMap(installedModel(at:)).first
     }
 
     public func isModelInstalled() -> Bool {
-        ["MelSpectrogram", "AudioEncoder", "TextDecoder"].allSatisfy { name in
-            let model = ModelUtilities.detectModelURL(inFolder: cachedModels, named: name)
-            return modelBundleExists(model)
-        } && tokenizerDirectory(in: cachedModels) != nil
+        resolvedModelFolder() != nil
     }
 
     public func downloadAndLoad(onProgress: @escaping @Sendable (Double, String) -> Void) async throws {
@@ -271,31 +381,37 @@ public actor WhisperKitEngine {
     private func load(onProgress: (@Sendable (Double, String) -> Void)?) async throws {
         if let loading { return try await loading.value }
         if kit != nil { return }
-        guard onProgress != nil || isModelInstalled() else { throw AppuntiError.modelNotInstalled("Whisper Turbo") }
+        let installed = resolvedModelFolder()
+        guard installed != nil || onProgress != nil else { throw AppuntiError.modelNotInstalled("Whisper Turbo") }
+        let destination = customDirectory ?? downloadBase
         let task = Task {
+            defer { if !Task.isCancelled { loading = nil } }
+            try Task.checkCancellation()
             let folder: URL
-            if let onProgress {
+            if let installed {
+                folder = installed.model
+                // Validate local files before invoking WhisperKit, whose tokenizer loader can fall back to the Hub.
+                _ = try await AutoTokenizerWrapper.from(modelFolder: installed.tokenizer)
+            } else if let onProgress {
                 onProgress(0, "Downloading Whisper Turbo")
-                folder = try await WhisperKit.download(variant: Self.variant, downloadBase: downloadBase) {
+                folder = try await WhisperKit.download(variant: Self.variant, downloadBase: destination) {
+                    guard !Task.isCancelled else { return }
                     onProgress($0.fractionCompleted * 0.9, "Downloading Whisper Turbo")
                 }
             } else {
-                folder = cachedModels
-                guard let tokenizer = tokenizerDirectory(in: folder) else {
-                    throw AppuntiError.modelNotInstalled("Whisper Turbo tokenizer")
-                }
-                // Validate local tokenizer files before WhisperKit's loader, which can fall back to the Hub.
-                _ = try await AutoTokenizerWrapper.from(modelFolder: tokenizer)
+                throw AppuntiError.modelNotInstalled("Whisper Turbo")
             }
+            try Task.checkCancellation()
             onProgress?(0.9, "Loading Whisper Turbo")
-            kit = try await WhisperKit(WhisperKitConfig(
-                model: Self.variant, downloadBase: downloadBase, modelFolder: folder.path,
-                verbose: false, prewarm: true, load: true, download: onProgress != nil
+            let kit = try await WhisperKit(WhisperKitConfig(
+                model: Self.variant, downloadBase: destination, modelFolder: folder.path,
+                tokenizerFolder: installed?.tokenizer, verbose: false, prewarm: true, load: true, download: false
             ))
+            try Task.checkCancellation()
+            self.kit = kit
             onProgress?(1, "Whisper Turbo ready")
         }
         loading = task
-        defer { loading = nil }
         try await task.value
     }
 
@@ -323,6 +439,35 @@ public actor WhisperKitEngine {
             )
         }
     }
+}
+
+// FluidAudio writes its fixed repository folder under the destination's parent.
+private func modelDownloadDirectory(_ defaultDirectory: URL, under customDirectory: URL?) -> URL {
+    guard let customDirectory else { return defaultDirectory }
+    let repositoryName = defaultDirectory.lastPathComponent
+    if customDirectory.lastPathComponent == repositoryName { return customDirectory }
+    return customDirectory.appendingPathComponent(repositoryName, isDirectory: true)
+}
+
+private func modelDirectories(at root: URL, depth: Int) -> [URL] {
+    var level = [root]
+    var directories = level
+    for _ in 0..<depth {
+        level = level.flatMap(modelSubdirectories(of:))
+        if level.isEmpty { break }
+        directories.append(contentsOf: level)
+    }
+    return directories
+}
+
+private func modelSubdirectories(of folder: URL) -> [URL] {
+    let directories = try? FileManager.default.contentsOfDirectory(
+        at: folder, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]
+    )
+    return (directories ?? []).filter {
+        !["mlmodelc", "mlpackage"].contains($0.pathExtension)
+            && (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+    }.sorted { $0.lastPathComponent < $1.lastPathComponent }
 }
 
 private func modelBundleExists(_ url: URL) -> Bool {

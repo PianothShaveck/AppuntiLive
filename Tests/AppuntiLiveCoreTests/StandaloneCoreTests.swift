@@ -103,6 +103,79 @@ final class StandaloneCoreTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
     }
 
+    @MainActor
+    func testWhisperDetectsModelsAndTokenizerInCustomMacWhisperCache() async throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: directory) }
+        let custom = directory.appendingPathComponent("MacWhisper/whisperkit")
+        let model = custom.appendingPathComponent(
+            "models/argmaxinc/whisperkit-coreml/openai_whisper-large-v3-v20240930_626MB"
+        )
+        for name in ["MelSpectrogram", "AudioEncoder", "TextDecoder"] {
+            let bundle = model.appendingPathComponent("\(name).mlmodelc")
+            try files.createDirectory(at: bundle, withIntermediateDirectories: true)
+            try Data().write(to: bundle.appendingPathComponent("coremldata.bin"))
+        }
+        let tokenizer = custom.appendingPathComponent("models/openai/whisper-large-v3")
+        try files.createDirectory(at: tokenizer, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: tokenizer.appendingPathComponent("tokenizer.json"))
+        let defaultCache = directory.appendingPathComponent("default")
+        let whisper = WhisperKitEngine(downloadBase: defaultCache)
+        await whisper.setCustomDirectory(custom)
+        let missingTokenizerConfig = await whisper.isModelInstalled()
+        XCTAssertFalse(missingTokenizerConfig)
+
+        try Data("{}".utf8).write(to: tokenizer.appendingPathComponent("tokenizer_config.json"))
+        let installed = await whisper.isModelInstalled()
+        XCTAssertTrue(installed)
+        XCTAssertFalse(files.fileExists(atPath: defaultCache.path))
+
+        await whisper.setCustomDirectory(nil)
+        let defaultInstalled = await whisper.isModelInstalled()
+        XCTAssertFalse(defaultInstalled)
+    }
+
+    @MainActor
+    func testControllerTracksSelectedMacWhisperModelLanguageSupport() {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let controller = LiveSessionController(persistence: SessionPersistence(baseDirectory: directory))
+        controller.settings = AppSettings(speechEngine: .macWhisperCLI, transcriptionLanguageCode: "ja")
+        XCTAssertTrue(controller.activeAudioSupportsAllWhisperLanguages)
+        let turbo = MacWhisperModelOption(id: "whisperkit:large-v3-turbo", name: "Large v3 Turbo", isDefaultInMacWhisper: true)
+        let parakeet = MacWhisperModelOption(id: "parakeet-pro:nvidia_parakeet-v3", name: "Parakeet v3")
+        controller.macWhisperModels = [turbo, parakeet]
+        XCTAssertFalse(controller.activeAudioSupportsAllWhisperLanguages)
+
+        controller.selectMacWhisperModel(turbo.id)
+        XCTAssertTrue(controller.activeAudioSupportsAllWhisperLanguages)
+        XCTAssertEqual(controller.settings.transcriptionLanguageCode, "ja")
+
+        controller.selectMacWhisperModel(parakeet.id)
+        XCTAssertFalse(controller.activeAudioSupportsAllWhisperLanguages)
+        XCTAssertEqual(controller.settings.transcriptionLanguageCode, "auto")
+
+        controller.selectMacWhisperModel("openai:whisper-1")
+        XCTAssertTrue(controller.activeAudioSupportsAllWhisperLanguages)
+        controller.settings.speechEngine = .parakeetV3
+        XCTAssertFalse(controller.activeAudioSupportsAllWhisperLanguages)
+        controller.settings.speechEngine = .whisperLargeV3Turbo
+        XCTAssertTrue(controller.activeAudioSupportsAllWhisperLanguages)
+    }
+
+    func testAppSettingsRoundTripsMacWhisperModelAndCustomDirectories() throws {
+        let settings = AppSettings(
+            speechEngine: .macWhisperCLI, macWhisperModelID: "openai:whisper-1",
+            customParakeetDirectory: "/Volumes/Models/Parakeet v3",
+            customDiarizerDirectory: "/Volumes/Models/Speaker Diarization",
+            customWhisperDirectory: "/Volumes/Models/WhisperKit", transcriptionLanguageCode: "ja"
+        )
+        let encoded = try JSONEncoder().encode(settings)
+        XCTAssertEqual(try JSONDecoder().decode(AppSettings.self, from: encoded), settings)
+        XCTAssertEqual(try JSONDecoder().decode(AppSettings.self, from: Data("{}".utf8)), AppSettings())
+    }
+
     func testTranscriptionLanguageCatalogAndLocalizations() {
         let parakeet = TranscriptionLanguage.languages(for: .parakeetV3)
         XCTAssertEqual(parakeet.filter { $0.code != "auto" }.count, 25)

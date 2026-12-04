@@ -274,6 +274,15 @@ struct OverflowSettingsPopover: View {
                             .labelsHidden()
                             .frame(maxWidth: .infinity, alignment: .trailing)
                     }
+                    if controller.settings.speechEngine == .macWhisperCLI {
+                        GridRow {
+                            Text(l10n.macWhisperModelLabel)
+                                .foregroundStyle(.secondary)
+                            MacWhisperModelPicker(compact: true)
+                                .labelsHidden()
+                                .frame(maxWidth: .infinity, alignment: .trailing)
+                        }
+                    }
                     GridRow {
                         Text(l10n.transcriptionLanguageLabel)
                             .foregroundStyle(.secondary)
@@ -347,7 +356,9 @@ struct OverflowSettingsPopover: View {
         shortcut: String?,
         perform: @escaping () -> Void
     ) -> some View {
-        Button(action: perform) {
+        Button {
+            perform()
+        } label: {
             rowLabel(title, icon: icon, shortcut: shortcut)
         }
         .buttonStyle(MenuRowButtonStyle())

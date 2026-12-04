@@ -346,6 +346,35 @@ public enum AppTab: String, CaseIterable, Identifiable, Sendable {
     public var id: String { rawValue }
 }
 
+public struct MacWhisperModelOption: Identifiable, Hashable, Codable, Sendable {
+    public let id: String
+    public let name: String
+    public let size: String
+    public let isDefaultInMacWhisper: Bool
+
+    public init(id: String, name: String, size: String = "", isDefaultInMacWhisper: Bool = false) {
+        self.id = id
+        self.name = name
+        self.size = size
+        self.isDefaultInMacWhisper = isDefaultInMacWhisper
+    }
+
+    public var isParakeet: Bool {
+        id.localizedCaseInsensitiveContains("parakeet") || name.localizedCaseInsensitiveContains("parakeet")
+    }
+
+    public var supportsAllWhisperLanguages: Bool {
+        !isParakeet
+    }
+
+    public var displayLabel: String {
+        if size.isEmpty || size == "-" || name.localizedCaseInsensitiveContains(size) {
+            return name
+        }
+        return "\(name) (\(size))"
+    }
+}
+
 public enum SummaryProviderKind: String, CaseIterable, Identifiable, Codable, Sendable {
     case codexCLI = "codex-cli"
     case geminiAPI = "gemini-api"
@@ -424,6 +453,12 @@ public enum SessionPhase: Equatable, Sendable {
 public struct AppSettings: Equatable, Codable, Sendable {
     public var uiLanguage: AppLanguage
     public var speechEngine: SpeechEngineKind
+    /// Optional explicit model ID when `speechEngine == .macWhisperCLI` (from `mw models list`).
+    public var macWhisperModelID: String?
+    /// Optional user-selected local model folders to reuse already-downloaded models without duplicating gigabytes.
+    public var customParakeetDirectory: String?
+    public var customDiarizerDirectory: String?
+    public var customWhisperDirectory: String?
     /// ISO 639-1 code (e.g. "it", "en", "ja", "zh") or "auto".
     public var transcriptionLanguageCode: String
     public var enableSpeakerDiarization: Bool
@@ -449,6 +484,10 @@ public struct AppSettings: Equatable, Codable, Sendable {
     public init(
         uiLanguage: AppLanguage = .system,
         speechEngine: SpeechEngineKind = .parakeetV3,
+        macWhisperModelID: String? = nil,
+        customParakeetDirectory: String? = nil,
+        customDiarizerDirectory: String? = nil,
+        customWhisperDirectory: String? = nil,
         transcriptionLanguageCode: String = "it",
         enableSpeakerDiarization: Bool = true,
         saveAudioRecording: Bool = false,
@@ -465,6 +504,10 @@ public struct AppSettings: Equatable, Codable, Sendable {
     ) {
         self.uiLanguage = uiLanguage
         self.speechEngine = speechEngine
+        self.macWhisperModelID = macWhisperModelID
+        self.customParakeetDirectory = customParakeetDirectory
+        self.customDiarizerDirectory = customDiarizerDirectory
+        self.customWhisperDirectory = customWhisperDirectory
         self.transcriptionLanguageCode = transcriptionLanguageCode
         self.enableSpeakerDiarization = enableSpeakerDiarization
         self.saveAudioRecording = saveAudioRecording
@@ -481,7 +524,9 @@ public struct AppSettings: Equatable, Codable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case uiLanguage, speechEngine, transcriptionLanguageCode, language
+        case uiLanguage, speechEngine, macWhisperModelID
+        case customParakeetDirectory, customDiarizerDirectory, customWhisperDirectory
+        case transcriptionLanguageCode, language
         case enableSpeakerDiarization, saveAudioRecording
         case summaryProvider, codexModel, geminiModel, openAIModel, openAIBaseURL
         case summaryIntervalSeconds, maxSegmentSeconds, autoSummarize
@@ -492,6 +537,10 @@ public struct AppSettings: Equatable, Codable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         uiLanguage = try c.decodeIfPresent(AppLanguage.self, forKey: .uiLanguage) ?? .system
         speechEngine = try c.decodeIfPresent(SpeechEngineKind.self, forKey: .speechEngine) ?? .parakeetV3
+        macWhisperModelID = try c.decodeIfPresent(String.self, forKey: .macWhisperModelID)
+        customParakeetDirectory = try c.decodeIfPresent(String.self, forKey: .customParakeetDirectory)
+        customDiarizerDirectory = try c.decodeIfPresent(String.self, forKey: .customDiarizerDirectory)
+        customWhisperDirectory = try c.decodeIfPresent(String.self, forKey: .customWhisperDirectory)
         if let code = try c.decodeIfPresent(String.self, forKey: .transcriptionLanguageCode) {
             transcriptionLanguageCode = code
         } else if let legacy = try c.decodeIfPresent(LanguageOption.self, forKey: .language) {
@@ -517,6 +566,10 @@ public struct AppSettings: Equatable, Codable, Sendable {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(uiLanguage, forKey: .uiLanguage)
         try c.encode(speechEngine, forKey: .speechEngine)
+        try c.encodeIfPresent(macWhisperModelID, forKey: .macWhisperModelID)
+        try c.encodeIfPresent(customParakeetDirectory, forKey: .customParakeetDirectory)
+        try c.encodeIfPresent(customDiarizerDirectory, forKey: .customDiarizerDirectory)
+        try c.encodeIfPresent(customWhisperDirectory, forKey: .customWhisperDirectory)
         try c.encode(transcriptionLanguageCode, forKey: .transcriptionLanguageCode)
         try c.encode(enableSpeakerDiarization, forKey: .enableSpeakerDiarization)
         try c.encode(saveAudioRecording, forKey: .saveAudioRecording)

@@ -21,6 +21,7 @@ struct SetupSheetView: View {
                         .font(.callout)
                         .foregroundStyle(.secondary)
                     SpeechEnginePicker()
+                    MacWhisperModelPicker()
                     AudioLanguagePicker()
                     DependencyListSection(ids: speechDependencies)
                 }
@@ -55,7 +56,7 @@ struct SetupSheetView: View {
 
             Divider()
             HStack {
-                Button(l10n.recheckButton, action: controller.refreshDependencies)
+                Button(l10n.recheckButton) { controller.refreshDependencies() }
                 Spacer()
                 Button(l10n.doneButton) { dismiss() }
                     .keyboardShortcut(.defaultAction)

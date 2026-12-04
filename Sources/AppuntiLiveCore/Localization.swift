@@ -247,8 +247,34 @@ public struct L10n: Sendable {
     public var transcriptionEngineLabel: String {
         t(it: "Motore vocale", en: "Speech engine", es: "Motor de voz", fr: "Moteur vocal", de: "Sprach-Engine", zh: "语音引擎", ja: "音声エンジン")
     }
+    public var macWhisperModelLabel: String {
+        t(it: "Modello MacWhisper", en: "MacWhisper model", es: "Modelo de MacWhisper", fr: "Modèle MacWhisper", de: "MacWhisper-Modell", zh: "MacWhisper 模型", ja: "MacWhisper モデル")
+    }
+    public var refreshModelsTooltip: String {
+        t(it: "Aggiorna modelli", en: "Refresh models", es: "Actualizar modelos", fr: "Actualiser les modèles", de: "Modelle aktualisieren", zh: "刷新模型", ja: "モデルを更新")
+    }
+    public var noMacWhisperModels: String {
+        t(it: "Nessun modello trovato", en: "No models found", es: "No se encontraron modelos", fr: "Aucun modèle trouvé", de: "Keine Modelle gefunden", zh: "未找到模型", ja: "モデルが見つかりません")
+    }
     public var transcriptionLanguageLabel: String {
         t(it: "Lingua audio", en: "Audio language", es: "Idioma del audio", fr: "Langue audio", de: "Audiosprache", zh: "音频语言", ja: "音声言語")
+    }
+    public var chooseModelFolder: String {
+        t(it: "Scegli cartella…", en: "Choose folder…", es: "Elegir carpeta…", fr: "Choisir un dossier…", de: "Ordner wählen…", zh: "选择文件夹…", ja: "フォルダを選択…")
+    }
+    public var resetModelFolder: String {
+        t(it: "Usa cartella predefinita", en: "Use default folder", es: "Usar carpeta predeterminada", fr: "Utiliser le dossier par défaut", de: "Standardordner verwenden", zh: "使用默认文件夹", ja: "デフォルトのフォルダを使用")
+    }
+    public var customFolderHint: String {
+        t(
+            it: "Puoi selezionare una cartella locale esistente (ad es. una cache di WhisperKit o FluidAudio) per riutilizzare modelli già scaricati senza riscaricarli.",
+            en: "You can point any local model to an existing folder (such as a WhisperKit or FluidAudio cache) to reuse already-downloaded files without re-downloading.",
+            es: "Puedes elegir una carpeta local existente (por ejemplo, una caché de WhisperKit o FluidAudio) para reutilizar modelos ya descargados sin volver a bajarlos.",
+            fr: "Vous pouvez pointer vers un dossier local existant (par ex. un cache WhisperKit ou FluidAudio) pour réutiliser des modèles déjà téléchargés sans les retélécharger.",
+            de: "Du kannst auf einen vorhandenen lokalen Ordner verweisen (z. B. einen WhisperKit- oder FluidAudio-Cache), um bereits geladene Modelle ohne erneuten Download zu nutzen.",
+            zh: "你可以将本地模型指向已有文件夹（例如 WhisperKit 或 FluidAudio 缓存），直接复用已下载的模型而无需重复下载。",
+            ja: "既存のローカルフォルダ（WhisperKit や FluidAudio のキャッシュなど）を指定して、ダウンロード済みのモデルを再ダウンロードせずに再利用できます。"
+        )
     }
     public var codexModelLabel: String {
         t(it: "Modello Codex", en: "Codex model", es: "Modelo Codex", fr: "Modèle Codex", de: "Codex-Modell", zh: "Codex 模型", ja: "Codexモデル")

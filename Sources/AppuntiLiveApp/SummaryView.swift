@@ -71,7 +71,9 @@ private struct TopicCard: View, Equatable {
                         .frame(width: 5, height: 5)
                 }
                 Spacer(minLength: 4)
-                Button(action: copyTopic) {
+                Button {
+                    copyTopic()
+                } label: {
                     Image(systemName: copiedAt == nil ? "doc.on.doc" : "checkmark")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
@@ -109,7 +111,7 @@ private struct TopicCard: View, Equatable {
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }
         .contextMenu {
-            Button(controller.l10n.copyTopic, action: copyTopic)
+            Button(controller.l10n.copyTopic) { copyTopic() }
             Button(controller.l10n.copyAllSummary) {
                 copy(controller.topics.map(Self.copyText(for:)).joined(separator: "\n\n"))
             }

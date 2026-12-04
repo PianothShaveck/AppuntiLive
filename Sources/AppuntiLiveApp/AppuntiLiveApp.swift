@@ -61,11 +61,6 @@ private struct SessionCommands: Commands {
                 .disabled(controller.updateStatus == .checking || controller.updateStatus.isApplyingUpdate)
         }
 
-        CommandGroup(replacing: .appSettings) {
-            SettingsLink { Text(l10n.settingsTitle) }
-                .keyboardShortcut(",", modifiers: .command)
-        }
-
         CommandMenu(l10n.sessionMenu) {
             Button(l10n.refreshSummary) { controller.summarizeNow() }
                 .keyboardShortcut("r", modifiers: .command)

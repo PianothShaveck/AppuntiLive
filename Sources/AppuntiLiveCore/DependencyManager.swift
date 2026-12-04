@@ -16,6 +16,15 @@ public final class DependencyManager: @unchecked Sendable {
         self.codex = codex
     }
 
+    public func setCustomDirectory(_ url: URL?, for id: DependencyID) async {
+        switch id {
+        case .parakeetV3: await parakeet.setCustomDirectory(url)
+        case .speakerDiarizer: await diarizer.setCustomDirectory(url)
+        case .whisperLargeV3Turbo: await whisper.setCustomDirectory(url)
+        case .codexCLI, .blackHole2ch: break
+        }
+    }
+
     public func checkAll() async -> [DependencyID: DependencyInstallState] {
         async let parakeetInstalled = parakeet.isModelInstalled()
         async let diarizerInstalled = diarizer.isModelInstalled()
@@ -26,7 +35,7 @@ public final class DependencyManager: @unchecked Sendable {
         ]
         result[.parakeetV3] = await parakeetInstalled ? .installed(detail: "Parakeet v3") : .notInstalled
         result[.speakerDiarizer] = await diarizerInstalled ? .installed(detail: "Speaker diarization") : .notInstalled
-        result[.whisperLargeV3Turbo] = await whisperInstalled ? .installed(detail: "Whisper Turbo") : .notInstalled
+        result[.whisperLargeV3Turbo] = await whisperInstalled ? .installed(detail: "WhisperKit") : .notInstalled
         return result
     }
 
@@ -42,7 +51,7 @@ public final class DependencyManager: @unchecked Sendable {
             return .installed(detail: "Speaker diarization")
         case .whisperLargeV3Turbo:
             try await whisper.downloadAndLoad(onProgress: onProgress)
-            return .installed(detail: "Whisper Turbo")
+            return .installed(detail: "WhisperKit")
         case .codexCLI:
             if (try? codex.checkAvailability()) != nil { return codexState() }
             onProgress(0, "Installing Codex CLI")

@@ -74,7 +74,7 @@ struct UpdateSheetView: View {
 
             HStack(spacing: 8) {
                 if case .updateAvailable = status {
-                    Button(l10n.skipVersionButton, action: controller.skipAvailableUpdate)
+                    Button(l10n.skipVersionButton) { controller.skipAvailableUpdate() }
                 }
                 Spacer(minLength: 4)
                 Button(release == nil ? l10n.doneButton : l10n.laterButton) { dismiss() }
@@ -89,7 +89,7 @@ struct UpdateSheetView: View {
                             .keyboardShortcut(.defaultAction)
                             .buttonStyle(.borderedProminent)
                     } else if case .updateAvailable = status {
-                        Button(l10n.updateNowButton, action: controller.installAvailableUpdate)
+                        Button(l10n.updateNowButton) { controller.installAvailableUpdate() }
                             .keyboardShortcut(.defaultAction)
                             .buttonStyle(.borderedProminent)
                             .disabled(controller.isAudioSessionBusy)

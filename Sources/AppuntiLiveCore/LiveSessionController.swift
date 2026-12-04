@@ -110,11 +110,16 @@ public final class LiveSessionController {
                 recordingSegments?.disableAudioSaving()
                 audioRecorder.stop(keepFile: false)
             }
-            if settings.speechEngine != oldValue.speechEngine { parakeetModelName = nil }
+            if settings.speechEngine != oldValue.speechEngine
+                || settings.macWhisperModelID != oldValue.macWhisperModelID {
+                parakeetModelName = nil
+            }
             saveSettings()
         }
     }
     public var parakeetModelName: String?
+    public var macWhisperModels: [MacWhisperModelOption] = []
+    public var isLoadingMacWhisperModels = false
     public var lastError: String?
     public var lastSummaryAt: Date?
     public var elapsedSeconds: Int = 0
@@ -130,6 +135,22 @@ public final class LiveSessionController {
 
     public var activeEngineLabel: String { settings.speechEngine.displayName }
     public var l10n: L10n { L10n(settings.uiLanguage) }
+
+    public var activeAudioSupportsAllWhisperLanguages: Bool {
+        switch settings.speechEngine {
+        case .whisperLargeV3Turbo: return true
+        case .parakeetV3: return false
+        case .macWhisperCLI: return macWhisperSupportsAllLanguages(modelID: settings.macWhisperModelID)
+        }
+    }
+
+    private func macWhisperSupportsAllLanguages(modelID: String?) -> Bool {
+        if let modelID {
+            return MacWhisperClient.model(withID: modelID, in: macWhisperModels)?.supportsAllWhisperLanguages
+                ?? !modelID.localizedCaseInsensitiveContains("parakeet")
+        }
+        return MacWhisperClient.automaticModel(in: macWhisperModels)?.supportsAllWhisperLanguages ?? true
+    }
 
     public var isActiveEngineReady: Bool {
         if parakeetModelName != nil { return true }
@@ -171,6 +192,9 @@ public final class LiveSessionController {
     @ObservationIgnored private var cachedVoiceprints: [SpeakerVoiceprint] = []
     @ObservationIgnored private var speakerStateTask: Task<Void, Never>?
     @ObservationIgnored private var dependencyCheckTask: Task<Void, Never>?
+    @ObservationIgnored private var dependencyInstallIDs: [DependencyID: UUID] = [:]
+    @ObservationIgnored private var speechConfigurationTask: Task<Void, Never>?
+    @ObservationIgnored private var macWhisperModelsTask: Task<Void, Never>?
     @ObservationIgnored private var updateTask: Task<Void, Never>?
     private let reconciler = SpeakerReconciler()
 
@@ -249,7 +273,8 @@ public final class LiveSessionController {
     deinit {
         recordingSegments?.stopAcceptingFrames()
         for task in [launchTask, startTask, segmentTask, transcriptionTask, summaryTask, finishTask, clockTask,
-                     highlightTask, importTask, historyTask, speakerStateTask, dependencyCheckTask, updateTask] {
+                     highlightTask, importTask, historyTask, speakerStateTask, dependencyCheckTask, updateTask,
+                     speechConfigurationTask, macWhisperModelsTask] {
             task?.cancel()
         }
         audioRecorder.stop()
@@ -348,18 +373,21 @@ public final class LiveSessionController {
         }
         if summarizationBackend is UnifiedSummarizer { refreshAPIKeyPresence() }
         if settings.autoCheckUpdates { checkForUpdates(manual: false) }
+        let configuration = scheduleSpeechConfiguration()
         checkDependencies(showSetupIfNeeded: true)
 
         let transcription = transcriptionBackend
-        let currentSettings = settings
         let speakerState = speakerStateTask
         launchTask = Task { [weak self] in
             defer { if !Task.isCancelled { self?.launchTask = nil } }
             await speakerState?.value
-            guard !Task.isCancelled else { return }
-            await Self.configureSpeech(transcription, settings: currentSettings)
-            // The optional CLI can launch MacWhisper during discovery.
+            await configuration.value
+            guard !Task.isCancelled, let currentSettings = self?.settings else { return }
             if transcription is UnifiedTranscriptionService {
+                if currentSettings.speechEngine == .macWhisperCLI {
+                    self?.refreshMacWhisperModels(forceRefresh: false)
+                    await self?.macWhisperModelsTask?.value
+                }
                 await transcription.warmUp(language: currentSettings.transcriptionLanguageCode)
                 return
             }
@@ -376,10 +404,113 @@ public final class LiveSessionController {
         (summarizationBackend as? UnifiedSummarizer)?.updateSettings(settings)
     }
 
-    private static func configureSpeech(_ backend: any TranscriptionBackend, settings: AppSettings) async {
-        if let service = backend as? UnifiedTranscriptionService {
-            await service.configure(engine: settings.speechEngine, enableDiarization: settings.enableSpeakerDiarization)
+    @discardableResult
+    private func scheduleSpeechConfiguration() -> Task<Void, Never> {
+        let previous = speechConfigurationTask
+        let backend = transcriptionBackend
+        let manager = dependencyManager
+        let settings = self.settings
+        let task = Task {
+            await previous?.value
+            guard !Task.isCancelled else { return }
+            await Self.configureSpeech(backend, settings: settings, dependencyManager: manager)
         }
+        speechConfigurationTask = task
+        return task
+    }
+
+    private static func configureSpeech(
+        _ backend: any TranscriptionBackend, settings: AppSettings, dependencyManager: DependencyManager?
+    ) async {
+        func directoryURL(_ path: String?) -> URL? {
+            guard let path, !path.isEmpty else { return nil }
+            return URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true)
+        }
+        let parakeet = directoryURL(settings.customParakeetDirectory)
+        let diarizer = directoryURL(settings.customDiarizerDirectory)
+        let whisper = directoryURL(settings.customWhisperDirectory)
+        if let service = backend as? UnifiedTranscriptionService {
+            await service.configure(
+                engine: settings.speechEngine, enableDiarization: settings.enableSpeakerDiarization,
+                macWhisperModelID: settings.macWhisperModelID, customParakeetDirectory: parakeet,
+                customDiarizerDirectory: diarizer, customWhisperDirectory: whisper
+            )
+        } else if let client = backend as? MacWhisperClient {
+            await client.configure(preferredModelID: settings.macWhisperModelID)
+        }
+        await dependencyManager?.setCustomDirectory(parakeet, for: .parakeetV3)
+        await dependencyManager?.setCustomDirectory(diarizer, for: .speakerDiarizer)
+        await dependencyManager?.setCustomDirectory(whisper, for: .whisperLargeV3Turbo)
+    }
+
+    public func refreshMacWhisperModels(forceRefresh: Bool = true) {
+        guard let service = transcriptionBackend as? UnifiedTranscriptionService, !isLoadingMacWhisperModels,
+              forceRefresh || settings.speechEngine == .macWhisperCLI else { return }
+        isLoadingMacWhisperModels = true
+        macWhisperModelsTask = Task { [weak self] in
+            defer {
+                self?.isLoadingMacWhisperModels = false
+                self?.macWhisperModelsTask = nil
+            }
+            guard forceRefresh || self?.settings.speechEngine == .macWhisperCLI else { return }
+            do {
+                let models = try await service.listMacWhisperModels(forceRefresh: forceRefresh)
+                guard !Task.isCancelled, let self else { return }
+                self.macWhisperModels = models
+                let model: MacWhisperModelOption?
+                if let selected = self.settings.macWhisperModelID {
+                    model = MacWhisperClient.model(withID: selected, in: models)
+                } else {
+                    model = MacWhisperClient.automaticModel(in: models)
+                }
+                if let model { self.selectMacWhisperModel(model.id) }
+            } catch {
+                guard !Task.isCancelled, let self,
+                      forceRefresh || self.settings.speechEngine == .macWhisperCLI else { return }
+                self.lastError = error.localizedDescription
+            }
+        }
+    }
+
+    public func selectMacWhisperModel(_ id: String?) {
+        let trimmed = id?.trimmingCharacters(in: .whitespacesAndNewlines)
+        var updated = settings
+        updated.macWhisperModelID = trimmed == "" ? nil : trimmed
+        if updated.speechEngine == .macWhisperCLI,
+           !macWhisperSupportsAllLanguages(modelID: updated.macWhisperModelID),
+           !TranscriptionLanguage.forCode(updated.transcriptionLanguageCode).supportedByParakeetV3 {
+            updated.transcriptionLanguageCode = "auto"
+        }
+        guard updated != settings else { return }
+        settings = updated
+        scheduleSpeechConfiguration()
+    }
+
+    public func customModelDirectory(for id: DependencyID) -> String? {
+        switch id {
+        case .parakeetV3: return settings.customParakeetDirectory
+        case .speakerDiarizer: return settings.customDiarizerDirectory
+        case .whisperLargeV3Turbo: return settings.customWhisperDirectory
+        case .codexCLI, .blackHole2ch: return nil
+        }
+    }
+
+    public func setCustomModelDirectory(_ url: URL?, for id: DependencyID) {
+        let path = url?.standardizedFileURL.path
+        guard path != customModelDirectory(for: id) else { return }
+        var updated = settings
+        switch id {
+        case .parakeetV3: updated.customParakeetDirectory = path
+        case .speakerDiarizer: updated.customDiarizerDirectory = path
+        case .whisperLargeV3Turbo: updated.customWhisperDirectory = path
+        case .codexCLI, .blackHole2ch: return
+        }
+        settings = updated
+        if id == activeEngineDependency { parakeetModelName = nil }
+        dependencyInstallIDs[id] = nil
+        dependencyStates[id] = .unknown
+        scheduleSpeechConfiguration()
+        refreshDependencies()
     }
 
     public func setAPIKey(_ key: String, for provider: SummaryProviderKind) {
@@ -404,7 +535,10 @@ public final class LiveSessionController {
         guard let dependencyManager else { return }
         dependencyCheckTask?.cancel()
         let statesAtStart = dependencyStates
+        let configuration = speechConfigurationTask
         dependencyCheckTask = Task { [weak self] in
+            await configuration?.value
+            guard !Task.isCancelled else { return }
             let states = await dependencyManager.checkAll()
             guard !Task.isCancelled, let self else { return }
             for (id, state) in states
@@ -422,19 +556,30 @@ public final class LiveSessionController {
     public func installDependency(_ id: DependencyID) {
         guard let dependencyManager, dependencyStates[id]?.isInstalling != true else { return }
         dependencyStates[id] = .installing(progress: 0, detail: l10n.downloadingBadge)
+        let configuration = speechConfigurationTask
+        let installID = UUID()
+        dependencyInstallIDs[id] = installID
         Task { [weak self] in
+            await configuration?.value
+            guard self?.dependencyInstallIDs[id] == installID else { return }
+            defer {
+                if self?.dependencyInstallIDs[id] == installID { self?.dependencyInstallIDs[id] = nil }
+            }
             do {
                 let state = try await dependencyManager.install(id) { [weak self] fraction, detail in
                     Task { @MainActor in
-                        guard let self, case .installing(let previous, _) = self.dependencyStates[id],
+                        guard let self, self.dependencyInstallIDs[id] == installID,
+                              case .installing(let previous, _) = self.dependencyStates[id],
                               fraction >= previous else { return }
                         self.dependencyStates[id] = .installing(progress: fraction, detail: detail)
                     }
                 }
-                self?.dependencyStates[id] = state
-                if id == .blackHole2ch { self?.refreshDevices() }
+                guard let self, self.dependencyInstallIDs[id] == installID else { return }
+                self.dependencyStates[id] = state
+                if id == .blackHole2ch { self.refreshDevices() }
             } catch {
-                self?.dependencyStates[id] = .failed(error.localizedDescription)
+                guard let self, self.dependencyInstallIDs[id] == installID else { return }
+                self.dependencyStates[id] = .failed(error.localizedDescription)
             }
         }
     }
@@ -550,8 +695,8 @@ public final class LiveSessionController {
                 await preparation?.value
                 await speakerState?.value
                 try Task.checkCancellation()
-                guard let settings = self?.settings else { return }
-                await Self.configureSpeech(transcription, settings: settings)
+                await self?.scheduleSpeechConfiguration().value
+                try Task.checkCancellation()
                 let model = try await transcription.checkAvailability()
                 try Task.checkCancellation()
                 let permitted = await captureType.requestMicrophonePermission()
@@ -895,7 +1040,6 @@ public final class LiveSessionController {
         phase = .importing(l10n.importingAudioStatus)
         lastError = nil
         let currentSettings = settings
-        let language = currentSettings.transcriptionLanguageCode
         let model = currentSettings.codexModel
         let offset = sessionTimeOffsetMs
         let transcription = transcriptionBackend
@@ -908,7 +1052,9 @@ public final class LiveSessionController {
                 await preparation?.value
                 await speakerState?.value
                 try Task.checkCancellation()
-                await Self.configureSpeech(transcription, settings: currentSettings)
+                guard let language = self?.settings.transcriptionLanguageCode else { return }
+                await self?.scheduleSpeechConfiguration().value
+                try Task.checkCancellation()
                 let modelName = try await transcription.checkAvailability()
                 try Task.checkCancellation()
                 self?.parakeetModelName = modelName

@@ -9,7 +9,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - **Standalone On-Device Speech Recognition (Apple Silicon CoreML):**
   - **Nvidia Parakeet TDT v3** (via FluidAudio) — ultra-fast local transcription across 25 European languages on the Apple Neural Engine.
   - **Whisper Large v3 Turbo** (via WhisperKit) — optional 99-language local engine supporting Chinese, Japanese, Korean, Arabic, and more.
-  - Optional MacWhisper CLI mode (never launched automatically).
+  - Custom local model folder selection to reuse existing WhisperKit, FluidAudio, or MacWhisper model caches without duplicating disk space.
+  - Optional MacWhisper CLI mode with installed model selector and dynamic language filtering (never launched automatically).
 - **Persistent Acoustic Speaker Diarization (Voiceprints):**
   - On-device CoreML speaker diarization + 256-dim WeSpeaker voiceprint centroids that recognize returning speakers accurately across long turns and persist across restarts.
   - Live **Speakers** popover (`👥`) to rename or pre-define speakers during recording, with instant local note updates and AI speaker mapping sync.

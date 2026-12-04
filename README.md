@@ -67,7 +67,7 @@ Local speech recognition does not send audio to the summary provider. When you u
 | **Parakeet v3** | Bulgarian, Croatian, Czech, Danish, Dutch, English, Estonian, Finnish, French, German, Greek, Hungarian, Italian, Latvian, Lithuanian, Maltese, Polish, Portuguese, Romanian, Russian, Slovak, Slovenian, Spanish, Swedish, and Ukrainian. |
 | **Whisper Large v3 Turbo** | 99+ languages via WhisperKit, including Chinese, Japanese, Korean, Arabic, Hindi, Vietnamese, and Thai. |
 
-Choose the interface language in **Settings → General**. Select a speech engine and audio language in **Settings → Models** or the **⋯** menu.
+Choose the interface language in **Settings → General**. Select a speech engine and audio language in **Settings → Models** or the **⋯** menu. In **Settings → Models**, you can also pick any installed model when using **MacWhisper CLI**, or choose an existing local model folder (such as a WhisperKit or FluidAudio cache) to reuse already-downloaded files without duplicating disk space.
 
 ## Keyboard Shortcuts
 

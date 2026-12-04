@@ -29,9 +29,21 @@ public actor UnifiedTranscriptionService: TranscriptionBackend {
         macWhisper?.isCLIInstalled() == true
     }
 
-    public func configure(engine: SpeechEngineKind, enableDiarization: Bool) {
+    public func configure(
+        engine: SpeechEngineKind, enableDiarization: Bool, macWhisperModelID: String? = nil,
+        customParakeetDirectory: URL? = nil, customDiarizerDirectory: URL? = nil, customWhisperDirectory: URL? = nil
+    ) async {
+        await macWhisper?.configure(preferredModelID: macWhisperModelID)
+        await parakeet.setCustomDirectory(customParakeetDirectory)
+        await diarizer.setCustomDirectory(customDiarizerDirectory)
+        await whisper.setCustomDirectory(customWhisperDirectory)
         self.engine = engine
         self.enableDiarization = enableDiarization
+    }
+
+    public func listMacWhisperModels(forceRefresh: Bool = false) async throws -> [MacWhisperModelOption] {
+        guard let macWhisper else { throw AppuntiError.macWhisperNotFound }
+        return try await macWhisper.listModels(forceRefresh: forceRefresh)
     }
 
     public func checkAvailability() async throws -> String {

@@ -122,7 +122,7 @@ private struct TranscriptRow: View, Equatable {
                     speakerId: entry.speakerId,
                     name: speakerName,
                     renameLabel: l10n.renameSpeaker,
-                    rename: beginRename
+                    rename: { beginRename() }
                 )
                 .popover(isPresented: renamePresentation, arrowEdge: .bottom) {
                     TextField(defaultSpeakerLabel, text: $draft)
@@ -136,7 +136,7 @@ private struct TranscriptRow: View, Equatable {
                             controller.renameSpeaker(speakerId: entry.speakerId, to: draft)
                             endRename()
                         }
-                        .onExitCommand(perform: endRename)
+                        .onExitCommand { endRename() }
                 }
                 Text(entry.formattedTimestamp)
                     .font(.system(size: 10.5, design: .monospaced))
@@ -156,9 +156,9 @@ private struct TranscriptRow: View, Equatable {
                     "[\(entry.formattedTimestamp)] \(speakerName): \(entry.text)", forType: .string
                 )
             }
-            Button(l10n.renameSpeaker, action: beginRename)
+            Button(l10n.renameSpeaker) { beginRename() }
         }
-        .onDisappear(perform: endRename)
+        .onDisappear { endRename() }
     }
 
     private var speakerName: String {
@@ -200,7 +200,9 @@ private struct SpeakerPill: View {
     var body: some View {
         let color = SpeakerPalette.color(for: speakerId)
 
-        Button(action: rename) {
+        Button {
+            rename()
+        } label: {
             Text(name)
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(color)
