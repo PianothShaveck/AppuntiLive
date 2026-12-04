@@ -1,0 +1,11 @@
+.DS_Store
+.build/
+.swiftpm/
+*.xcodeproj
+*.xcworkspace
+AppuntiLive.app/
+dist/
+DerivedData/
+*.log
+*.swp
+*~

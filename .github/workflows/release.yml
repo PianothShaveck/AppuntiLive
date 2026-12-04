@@ -1,0 +1,62 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Extract version from tag
+        id: version
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Run unit tests
+        run: swift test
+
+      - name: Build release AppuntiLive.app
+        env:
+          APP_VERSION: ${{ steps.version.outputs.version }}
+        run: ./scripts/build_app.sh
+
+      - name: Package zip and SHA-256 checksum
+        run: |
+          mkdir -p dist
+          ASSET="AppuntiLive-${{ steps.version.outputs.version }}-macOS-arm64.zip"
+          ditto -c -k --sequesterRsrc --keepParent AppuntiLive.app "dist/${ASSET}"
+          shasum -a 256 "dist/${ASSET}" > "dist/${ASSET}.sha256"
+
+      - name: Extract release notes from CHANGELOG.md
+        id: notes
+        run: |
+          python3 - <<'PY'
+          import os, re
+          version = os.environ["VERSION"]
+          text = open("CHANGELOG.md", encoding="utf-8").read()
+          m = re.search(rf"^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## \[|\Z)", text, re.M | re.S)
+          notes = m.group(1).strip() if m else f"Release v{version} of AppuntiLive."
+          open("dist/RELEASE_NOTES.md", "w", encoding="utf-8").write(notes + "\n")
+          PY
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: AppuntiLive ${{ steps.version.outputs.tag }}
+          body_path: dist/RELEASE_NOTES.md
+          files: |
+            dist/AppuntiLive-*.zip
+            dist/AppuntiLive-*.zip.sha256
+          generate_release_notes: true
